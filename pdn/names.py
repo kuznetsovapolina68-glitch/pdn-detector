@@ -53,6 +53,8 @@ def find(text: str, per_spans, add):
         if ini(t):
             return False
         k = kinds(t[2])
+        if t[2].isupper() and len(t[2]) < 3:        # аббревиатура: «Мария ДБ»
+            return False
         return k["S"] > 0 or ((not k["known"] or in_per(t[0], t[1])) and k["P"] < 1)
     used = set()
 
@@ -87,7 +89,7 @@ def find(text: str, per_spans, add):
                 pat, conf = "NS", .7
             elif ini(b) and not ini(a) and kinds(a[2])["S"] > 0 and in_per(a[0], a[1]):
                 pat, conf = "SN", .7
-            elif not ini(a) and not ini(b):
+            elif not ini(a) and not ini(b) and not (b[2].isupper() and len(b[2]) < 3 and not a[2].isupper()):
                 ka, kb = kinds(a[2]), kinds(b[2])
                 per = in_per(a[0], a[1]) or in_per(b[0], b[1])
                 # «Роман Павлов» / «Павлов Роман»: имя там, где его вес выше
@@ -95,11 +97,17 @@ def find(text: str, per_spans, add):
                     pat, conf = "SN", .85 if per else .7
                 elif N(a) and (kb["S"] > 0 or (per and not kb["known"])):
                     pat, conf = "NS", .85 if per else .7
-        if pat:
+        if pat and text[toks[i][0] - 1:toks[i][0]] == "«" and text[toks[i + len(pat) - 1][1]:][:1] == "»":
+            used.update(range(i, i + len(pat)))     # название в кавычках, а не человек: «Иван Грозный»
+            i += len(pat)
+        elif pat:
             emit(i, pat, conf)
             i += len(pat)
         else:
             i += 1
+    for m in re.finditer(r"на имя\s+([A-Z][A-Za-z]+)\s([A-Z][A-Za-z-]+)(?!\w)", text):
+        add(*m.span(1), "ИМЯ", .9)
+        add(*m.span(2), "ФАМИЛИЯ", .9)
     for i, t in enumerate(toks):                    # одиночные — только если их подтвердил NER
         if i in used or ini(t) or not in_per(t[0], t[1]):
             continue
