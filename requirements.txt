@@ -1,0 +1,9 @@
+natasha==1.6.0
+pymorphy2==0.9.1
+pymorphy2-dicts-ru==2.4.417127.4579844
+rapidocr==3.10.1
+onnxruntime==1.32.0
+opencv-python-headless==5.1.0.95
+numpy==2.5.5
+pillow==13.0.0
+pypdfium2==5.15.2
