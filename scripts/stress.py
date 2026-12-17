@@ -8,8 +8,9 @@ sys.path.insert(0, str(ROOT))
 from pdn.metric import iou_span, score  # noqa: E402
 from predict import predict_text  # noqa: E402
 
+source = ROOT / (sys.argv[1] if len(sys.argv) > 1 else "data/stress.txt")
 docs, texts = [], []
-for line in (ROOT / "data/stress.txt").read_text("utf-8").splitlines():
+for line in source.read_text("utf-8").splitlines():
     t, gold, pos = "", [], 0
     for m in re.finditer(r"\[\[(\w+)\|(.*?)\]\]", line):
         t += line[pos:m.start()]

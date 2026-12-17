@@ -6,12 +6,12 @@ resolve() оставляет непересекающиеся. Уверенно�
 import re
 from functools import lru_cache
 
-from . import names
+from . import address, jobs, names
 from .checks import ip_ok
+from .common import DATE, line_bounds, resolve, rx
 
 THRESHOLD = .5
 I = re.I
-rx = lambda p, f=I: re.compile(p, f)
 
 # ---------- поля «ключ: значение» (анкеты, JSON, .env) ----------
 SEP = r"[\"']?\s*[:=]\s*[\"']?"
@@ -105,8 +105,6 @@ KEYS = rx(r"(?P<inn>инн(?:\s?/\s?кпп)?|inn)|(?P<ogrn>огрн(?:ип)?|ogr
           r"(?P<pin>\bpin|пин(?:-?код)?\b)|(?P<kod>код\w* подразделения|к/п|(?:department|division)_?code)|(?P<pts>э?птс\b|паспорт\w* тс)|"
           r"(?P<snils>снилс|snils)|(?P<esp>эсп)|(?P<acc>р/с|к/с|сч[её]т\w*|account)|(?P<card>карт[аеуыо]\w*|\bcard|\bpan\b)|"
           r"(?P<none>кпп|плат[её]ж\w*|трек|заявк\w*|заказ\w*|договор\w*|накладн\w*|табельн\w*|заверш\w+|сумм\w*|тел\w*|окпо|оквэд|октмо|окато|обращени\w*|запис\w*)")
-DATE = (r"(?<![\d.])(?:\d{1,2}[./-]\d{1,2}[./-](?:19|20)\d\d|(?:19|20)\d\d[-./]\d{2}[-./]\d{2}|\d{1,2}\s(?:января|февраля|марта|апреля|мая|"
-        r"июня|июля|августа|сентября|октября|ноября|декабря)\s(?:19|20)\d\d(?:\s(?:года|г\.))?)(?![\d])")
 DOC6 = r"(?:\s*,?\s*(?:№|N|номер|-|—)?\s*[:]?\s*)"
 PASSPORT = rx(rf"(?:паспорт\w*|passport)(?!\w* ?(?:тс|транспорт))[^\d\n]{{0,25}}(?P<s>\d{{2}}\s?\d{{2}}){DOC6}(?P<n>\d{{6}})(?!\d)")
 PASS_S = rx(r"(?<!ву )серия(?: паспорта)?\s*:?\s*(?P<s>\d{2}\s?\d{2})(?!\d)(?:" + DOC6 + r"(?P<n>\d{6})(?!\d))?")
@@ -122,49 +120,6 @@ COOKIE_HDR = rx(r"cookie\w*[\"']?\s*[:=]\s*[\"']?(?P<v>[^\r\n\"]*)")
 COOKIE_PAIR = rx(r"[\w.-]+=[^;\s\"',]+")
 COOKIE_ID = rx(r"sess|^sid\b|[._-]sid\b|phpsessid|uid|token|csrf|xsrf|auth|^_ga|^_gid|user|client_?id|visitor|remember|jwt|_id$|^id$|^__")
 COOKIE_FREE = rx(r"(?<![\w?&])(?:[a-z]+_session(?:id)?|sessionid|phpsessid|jsessionid|connect\.sid|csrftoken|_ym_uid|_ga)=[\w.%:-]{6,}")
-
-# ---------- адреса ----------
-W = r"[А-ЯЁ][А-Яа-яё]*(?:-[А-Яа-яё\d]+)*"
-ST_PRE = r"(?:улиц[аеыу]|ул\.?|проспект[еа]?|пр-к?т\.?|просп\.|переул(?:ок|ке)|пер\.|шоссе|ш\.|набережн(?:ая|ой)|наб\.|бульвар[еа]?|б-р|площад[ьи]|пл\.|проезд[еа]?|аллея|тракт|мкр\.?|микрорайон|линия)"
-ST_POST = r"(?:улица|ул\.|проспект|пр-к?т|переулок|пер\.|шоссе|ш\.|набережная|наб\.|бульвар|б-р|площадь|пл\.|проезд|аллея|тракт)"
-NUMW = r"(?:\d+-?(?:я|й|ая|ый|ой|го)?\s)?"
-STREET = re.compile(rf"(?<!\w)(?:(?i:{ST_PRE})\s?{NUMW}{W}(?:\s{W})*(?:\s\d+-?(?:я|й|ая|ый)(?!\w))?|{NUMW}{W}(?:\s{W}){{0,2}}\s(?i:{ST_POST})(?!\w))")
-UNIT = r"(?:корпус|корп\.?|кор\.?|квартира|кв\.?|к\.?|строение|стр\.?|литера?|лит\.?|офис|оф\.?|помещение|пом\.?|комната|комн\.?|этаж|эт\.?|подъезд|под\.)"
-HNUM = r"\d+(?:\s?[А-Яа-я](?![а-яё.]))?(?:[/-]\d+[А-Яа-я]?(?![а-яё\d]))?"
-HOUSE = rx(rf"(?<!\w)(?:дом|д\.?|домовладение|вл\.|влд\.)\s?{HNUM}(?:,?\s{{0,2}}{UNIT}\s?№?\s?(?:{HNUM}|(?-i:[А-Я])(?!\w)))*")
-HOUSE_BARE = rx(rf"^[,\s]{{1,2}}(?P<v>{HNUM}(?:,?\s{{0,2}}{UNIT}\s?{HNUM})*)(?!\d)")
-UNIT_ONLY = rx(rf"(?<!\w)(?:квартира|кв\.|офис|оф\.|помещение|пом\.)\s?{HNUM}(?:,?\s{{0,2}}{UNIT}\s?{HNUM})*")
-CITY = re.compile(rf"(?<!\w)(?i:г\.|гор\.|город[еа]?|пос\.|пос[её]лок|пгт\.?|с\.|село|дер\.|деревня|станица|ст-ца|рп\.?|п\.) ?{W}(?:[ -]на[ -]{W})?(?: (?!{ST_PRE}){W})?")
-REGION = re.compile(rf"(?<!\w)(?:{W}(?:ая|ой|ую|ий|ого|ому|ом)\s(?:область|области|обл\.?|край|края|крае|автономный округ|АО|р-н|район\w?)(?!\w)|"
-                    rf"(?:Республик[аеи]|Респ\.)\s{W}(?:\s\({W}\))?|вн\.\s?тер\.\s?г\.\s?муниципальный округ(?:\s{W})?)")
-COUNTRY = rx(r"(?<!\w)(?:Росси[яиюей]{1,2}|Российск(?:ая|ой|ую) Федераци[яиюей]{1,2}|РФ|Беларус[ьи]ю?|Белоруссия|Казахстан(?:а|е)?|Украин[аеы]|Армени[яи]|"
-             r"Грузи[яи]|Узбекистан(?:а|е)?|Киргизи[яи]|Кыргызстан|Таджикистан(?:а|е)?|Азербайджан(?:а|е)?|Молдов[аы]|Туркменистан|Кита[йяе]|Турци[яи]|"
-             r"Германи[яи]|Франци[яи]|Итали[яи]|Испани[яи]|Польш[аеи]|США|Великобритани[яи]|Инди[яи]|Япони[яи]|Израил[ья]|Серби[яи]|Финлянди[яи])(?!\w)", 0)
-
-# ---------- должности ----------
-HEAD = (r"(?:директор|менеджер|специалист|бухгалтер|инженер|аналитик|программист|разработчик|администратор|начальник|руководитель|управляющ(?:ий|ая)|"
-        r"заведующ(?:ий|ая)|оператор|водитель|юрист|юрисконсульт|экономист|секретарь|кладовщик|логист|дизайнер|тестировщик|архитектор|консультант|"
-        r"кассир|продавец|врач|медсестра|учитель|преподаватель|электрик|электромонт[её]р|механик|слесарь|сварщик|охранник|курьер|маркетолог|рекрутер|"
-        r"ассистент|помощник|товаровед|технолог|диспетчер|аудитор|президент|председатель|методист|редактор|переводчик|монтажник|мастер|повар|"
-        r"делопроизводитель|кадровик|финансист|контрол[её]р|снабженец|агроном|геолог|лаборант|научный сотрудник|product owner|team lead|тимлид)")
-JOB = rx(rf"(?<!\w)(?:(?:зам\.|заместитель|и\.\s?о\.|врио)\s)?(?:[а-яё-]+(?:ый|ий|ой|ая|яя|ым|им|ого|его|ому|ему) ){{0,2}}(?:[a-z]{{2,}}-)?{HEAD}(?:ом|ем|а|у|е|я|ю)?(?:-[а-яё]+)?(?!\w)"
-         r"(?: (?:по [а-яё-]+(?: (?:с|и|на) [а-яё-]+| [а-яё-]+(?:а|у|ия|ий|ов|ей|ки|ости|ости|ии))?|"
-         r"(?:отдел|служб|смен|групп|участк|цех|склад|департамент|управлени|производств|проект|аудита|продаж|направлени|call-центр|колл-центр|офис|филиал)[а-яё]*"
-         r"(?: (?!по\b|в\b|и\b|на\b|от\b|за\b)[а-яё-]+){0,3}))?")
-
-
-def _line(text, s, e):
-    return text.rfind("\n", 0, s) + 1, (text.find("\n", e) if text.find("\n", e) >= 0 else len(text))
-
-
-def resolve(c):
-    """Без пересечений: сначала увереннее, затем длиннее (внешняя сущность важнее вложенной)."""
-    kept = []
-    for x in sorted(set(c), key=lambda x: (-x[3], x[0] - x[1], x[0])):
-        if all(x[1] <= k[0] or x[0] >= k[1] for k in kept):
-            kept.append(x)
-    return sorted(kept)
-
 
 @lru_cache(1)
 def _ner():
@@ -244,7 +199,7 @@ def detect(text: str):
     for m in NUM.finditer(text):
         s, e = m.span()
         d = re.sub(r"\D", "", m[0])
-        ls = _line(text, s, e)[0]
+        ls = line_bounds(text, s, e)[0]
         left = text[max(ls, s - 45):s]
         if not left.strip():                        # OCR: подпись строкой выше
             left = text[max(0, ls - 40):s]
@@ -292,79 +247,11 @@ def detect(text: str):
         if re.search(r"(?i)рожд|родил|birth|\bд\.\s?р\.|\bдр\b|\bdob\b", left) or re.match(r"\s?(?i:г\.\s?р|года? рожд|г\. рожд)", right):
             add(m.start(), m.end(), "ДАТА_РОЖДЕНИЯ", .97)
 
-    _address(text, add, out)
+    address.find(text, add)
     spans = _ner()(text) if re.search(r"[А-ЯЁ][а-яё]", text) else []
     names.find(text, [(a, b) for a, b, t in spans if t == "PER"], add)
     for m in rx(r"(?:держатель|cardholder|card_?holder)[\"']?\s*[:=]?\s*[\"']?(?P<n>[A-Z]{2,})\s(?P<s>[A-Z]{2,})(?!\w)").finditer(text):
         add(*m.span("n"), "ИМЯ", .9)
         add(*m.span("s"), "ФАМИЛИЯ", .9)
-    _context(text, add, out)
+    jobs.find(text, add, out)
     return resolve(out)
-
-
-def _address(text, add, out):
-    anchors = []
-    for m in STREET.finditer(text):
-        add(m.start(), m.end(), "УЛИЦА", .93)
-        anchors.append(m.span())
-        h = HOUSE_BARE.match(text[m.end():m.end() + 60])
-        if h:
-            add(m.end() + h.start("v"), m.end() + h.end("v"), "ДОМ_КВАРТИРА", .85)
-    near = lambda s, e, w: any(a - w <= e and s <= b + w for a, b in anchors)
-    for r in (HOUSE, UNIT_ONLY):
-        for m in r.finditer(text):
-            if near(m.start(), m.end(), 60) or r is HOUSE and re.search(r"(?i)адрес|прожив", text[max(0, m.start() - 80):m.start()]):
-                add(m.start(), m.end(), "ДОМ_КВАРТИРА", .92 if r is HOUSE else .8)
-                anchors.append(m.span())
-    for m in REGION.finditer(text):
-        add(m.start(), m.end(), "МЕСТОПОЛОЖЕНИЕ", .9)
-    for m in COUNTRY.finditer(text):
-        add(m.start(), m.end(), "СТРАНА", .8)
-        if near(m.start(), m.end(), 80):
-            anchors.append(m.span())
-    for m in re.finditer(r"(?<![\w.,/-])\d{6}(?![\w/-]|\.\d)", text):
-        right = text[m.end():m.end() + 40]
-        if near(m.start(), m.end(), 70) and (re.match(r"\s*,|\s+[гГ]\.|\s+[А-ЯЁ]", right) or re.search(r",\s*$", text[max(0, m.start() - 4):m.start()])) \
-                or re.match(r",?\s*(?:г\.|Росси|РФ|[А-ЯЁ][а-яё]+(?:ая|ий) (?:обл|край))", right):
-            add(m.start(), m.end(), "ИНДЕКС", .88)
-            anchors.append(m.span())
-    for m in CITY.finditer(text):
-        addr = near(m.start(), m.end(), 60) or re.search(r"(?i)адрес|прожив|регистрац|прописан", text[max(0, m.start() - 60):m.start()])
-        if m[0][0] in "сСпП" and not addr:
-            continue
-        add(m.start(), m.end(), "ГОРОД" if addr else "МЕСТОПОЛОЖЕНИЕ", .9 if addr else .7)
-    for m in re.finditer(rf"(?<![\w«-]){W}(?:\s{W})?(?![\w»])", text):       # город без «г.»
-        w = m[0] if names.is_geo(m[0]) else m[0].split()[0]
-        if names.is_geo(w) and not COUNTRY.match(w):
-            s, e = m.start(), m.start() + len(w)
-            addr = near(s, e, 45) and re.search(r"[,:\n]\s*$|^$", text[max(0, s - 3):s]) and re.match(r"\s*(?:[,\n]|$)", text[e:e + 3])
-            k = names.kinds(w)
-            if addr:
-                add(s, e, "ГОРОД", .88)
-            elif k["G"] >= max(k["N"], k["S"], k["X"]) and re.search(r"(?i)(?:^|[\s(])(?:в|из|под|около|до|на)\s$", text[max(0, s - 7):s]):
-                add(s, e, "МЕСТОПОЛОЖЕНИЕ", .65)
-
-
-def _context(text, add, out):
-    """Должность, организация в подписи и дата рождения — по соседству с уже найденным."""
-    base = resolve(out)
-    people = [(s, e) for s, e, t, _ in base if t in ("ФАМИЛИЯ", "ИМЯ", "ОТЧЕСТВО")]
-    orgs = [(s, e) for s, e, t, _ in base if t in ("ОРГАНИЗАЦИЯ", "БАНК")]
-    glue = lambda a, b: a <= b and re.fullmatch(r"[\s,:—–(-]{0,4}(?:в\s)?", text[a:b]) is not None
-    for m in JOB.finditer(text):
-        s, e = m.span()
-        if re.search(r"(?i)\b(?:прав\w*|рол\w+)\s$", text[max(0, s - 10):s]):      # «права администратора»
-            continue
-        ls, le = _line(text, s, e)
-        whole = re.fullmatch(r"[\s,]*", text[ls:s]) and re.fullmatch(r"[\s,]*", text[e:le])
-        starts = re.fullmatch(r"\s*", text[ls:s]) and any(text.count("\n", b, s) <= 2 for a, b in people if b <= s)
-        if starts or any(glue(e, a) or glue(b, s) for a, b in people) or any(glue(e, a) or glue(b, s) for a, b in orgs) or whole and people:
-            add(s, e, "ДОЛЖНОСТЬ", .9)
-            # подпись: после должности отдельной строкой идёт организация
-            nxt = re.match(r"\n([^\n]{3,50})(?=\n|$)", text[le:le + 60])
-            if whole and nxt and re.fullmatch(r"[А-ЯЁA-Z][\w&-]*(?:\s[А-ЯЁA-Z«\"][\w&»\"-]*){0,3}", nxt[1]) and not any(
-                    a < le + nxt.end() and le + 1 < b for a, b in people + orgs):
-                add(le + 1, le + nxt.end(), "ОРГАНИЗАЦИЯ", .75)
-    for m in re.finditer(DATE, text):               # «Фокина Василиса, 16.07.1983, паспорт …»
-        if any(re.fullmatch(r",\s?", text[b:m.start()]) for _, b in people):
-            add(m.start(), m.end(), "ДАТА_РОЖДЕНИЯ", .8)
