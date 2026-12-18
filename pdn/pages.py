@@ -10,11 +10,56 @@ from .text import detect
 DPI = 150
 MODELS = Path(os.environ.get("PDN_MODELS", Path(__file__).resolve().parents[1] / "models"))
 # OCR путает похожие символы внутри чисел; замены сохраняют длину, поэтому позиции не сдвигаются
+# в скане со служебным текстовым слоем (колонтитул СЭД, штамп) символов мало, а картинка во всю страницу
+SCAN_LAYER_CHARS = 300
 DIGIT_FIX = str.maketrans("ОоOoЗзБбlI|", "00003366111")
+
+
+def _offline_stubs():
+    """rapidocr импортирует requests (а тот certifi) и tqdm только ради скачивания моделей.
+
+    certifi и tqdm под MPL-2.0 (GreenData допускает), shapely тянет GEOS под LGPL (ответа нет). Модели лежат внутри образа,
+    сети при запуске нет, поэтому все три можно удалить из образа. Заглушки ставятся, только если пакета нет."""
+    import importlib.util
+    import sys
+    import types
+    if importlib.util.find_spec("certifi") is None:
+        sys.modules["certifi"] = types.SimpleNamespace(where=lambda: "", contents=lambda: "")
+    if importlib.util.find_spec("tqdm") is None:
+        class tqdm:                                 # noqa: N801  интерфейс как у tqdm.tqdm
+            def __init__(self, *a, **k): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def update(self, *a): pass
+            def close(self): pass
+        sys.modules["tqdm"] = types.SimpleNamespace(tqdm=tqdm)
+    if importlib.util.find_spec("shapely") is None:
+        sys.modules["shapely"] = types.ModuleType("shapely")
+        sys.modules["shapely.geometry"] = types.SimpleNamespace(Polygon=Polygon)
+
+
+class Polygon:
+    """Замена shapely.geometry.Polygon для rapidocr: ему нужны только площадь и периметр рамки строки
+    (DBPostProcess.unclip). shapely тянет GEOS под LGPL-2.1, без него образ остаётся permissive."""
+    def __init__(self, points):
+        import numpy as np
+        self._p = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+
+    @property
+    def area(self):
+        import numpy as np
+        x, y = self._p[:, 0], self._p[:, 1]
+        return float(abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))) / 2) if len(x) > 2 else 0.0
+
+    @property
+    def length(self):
+        import numpy as np
+        return float(np.hypot(*(np.roll(self._p, -1, axis=0) - self._p).T).sum()) if len(self._p) > 1 else 0.0
 
 
 @lru_cache(1)
 def _ocr():
+    _offline_stubs()
     from rapidocr import LangRec, ModelType, OCRVersion, RapidOCR
     return RapidOCR(params={
         "Global.log_level": "error", "Global.use_cls": False, "EngineConfig.onnxruntime.intra_op_num_threads": 2, "Global.max_side_len": 2600,
@@ -31,7 +76,8 @@ def fix_digits(w):
     return re.sub(r"[^\W_]+", one, w)
 
 
-LATIN = str.maketrans("ABCEHKMOPTXaceopxy", "АВСЕНКМОРТХасеорху")
+# латиница -> кириллица: одинаковые на вид буквы и частые ошибки OCR в кириллическом слове (r/г, m/м, n/п, u/и, k/к)
+LATIN = str.maketrans("ABCEHKMOPTXaceopxyrmnuk", "АВСЕНКМОРТХасеорхугмпик")
 CYRILLIC = str.maketrans("АВСЕНКМОРТХасеорху", "ABCEHKMOPTXaceopxy")
 NARROW, WIDE = set(".,:;'`!|()[]«»\"-il1It "), set("шщмжюыфШЩМЖЮЫФWMmw@№")
 
@@ -122,18 +168,33 @@ def _background(img):
     return np.median(np.asarray(img.resize((64, 64))).reshape(-1, 3), axis=0)
 
 
+def blank(img):
+    """Пустая страница: тёмных пикселей меньше 0,05%. Её не распознаём вовсе."""
+    import numpy as np
+    g = np.asarray(img.convert("L").resize((max(1, img.width // 4), max(1, img.height // 4))))
+    if np.median(g) < 128:
+        g = 255 - g
+    return (g < np.median(g) - 60).mean() < 5e-4
+
+
 def ocr_page(img):
     """Сущности на изображении. Наклонная страница распознаётся второй раз после выравнивания."""
     img = img.convert("RGB")
+    if blank(img):
+        return []
     turn = 0.0                                      # на сколько градусов против часовой повернули страницу
-    cur = img
-    words, angle, vertical, conf = _recognize(cur)
-    if words and (vertical > .5 or conf < .8):      # страница лежит на боку или вверх ногами
-        best = (conf if vertical <= .5 else 0.0, 0)
-        for t in (90, 270) if vertical > .5 else (180,):
+    words, angle, vertical, conf = _recognize(img)
+    if not words or vertical > .5 or conf < .8:     # страница лежит на боку или вверх ногами
+        best = (conf if words and vertical <= .5 else 0.0, 0)
+        # вверх ногами детектор строк часто не находит ничего, тогда пробуем все повороты
+        for t in (90, 270) if words and vertical > .5 else (180,) if words else (180, 90, 270):
             res = _recognize(_rotate(img, t))
-            if res[3] > best[0] + .05:
-                best, (words, angle, vertical, conf), turn = (res[3], t), res, float(t)
+            score = res[3] if res[2] <= .5 else 0.0  # строки после поворота должны стать горизонтальными
+            if res[0] and score > best[0] + .05:
+                best, (words, angle, vertical, conf), turn = (score, t), res, float(t)
+            if best[0] > .8:
+                break
+    passes, tilt = [(turn, words)], abs(angle)
     for _ in range(2):                              # второй шаг уточняет большой угол
         if not .4 <= abs(angle) <= 40:
             break
@@ -142,12 +203,23 @@ def ocr_page(img):
             break
         turn += angle
         words, angle, _, conf = nxt
-    cur = _rotate(img, turn)
-    found = entities(words, *cur.size)
+        passes.append((turn, words))
+    # при наклоне до 1° первый проход читает текст правильно, а повторное распознавание выровненной
+    # страницы иногда склеивает слова («ОльгаКонстантиновна»). Тогда берём проход, где нашлось больше
+    # сущностей, при равенстве — выровненный: у него точнее рамки. При большем наклоне первый проход
+    # находит обрывки и мусор, поэтому всегда берём выровненный.
+    if tilt >= 1:
+        passes = passes[-1:]
+    scored = []
+    for n, (t, ws) in enumerate(passes):
+        size = _rotate(img, t).size if t else img.size
+        found = entities(ws, *size)
+        scored.append((len(found), n, t, found, size))
+    _, _, turn, found, size = max(scored, key=lambda x: x[:2])
     if not turn:
         return found
     a = math.radians(turn)
-    (w, h), (cw, ch) = img.size, cur.size
+    (w, h), (cw, ch) = img.size, size
     out = []
     for (x1, y1, x2, y2), t, c in found:            # рамка в исходном файле охватывает повёрнутый прямоугольник
         pts = [((x - cw / 2) * math.cos(a) - (y - ch / 2) * math.sin(a) + w / 2,
@@ -158,12 +230,36 @@ def ocr_page(img):
     return out
 
 
+def image_share(page):
+    """Доля страницы, занятая картинками: скан, вставленный в PDF, занимает её почти целиком."""
+    import pypdfium2.raw as raw
+    l, b, r, t = page.get_bbox()
+    area = 0.0
+    for o in page.get_objects(filter=(raw.FPDF_PAGEOBJ_IMAGE,), max_depth=4):
+        x1, y1, x2, y2 = o.get_bounds()
+        area += max(0.0, min(x2, r) - max(x1, l)) * max(0.0, min(y2, t) - max(y1, b))
+    return min(1.0, area / max(1e-6, (r - l) * (t - b)))
+
+
+def to_page(box, rot, size):
+    """Рамка в системе текста страницы -> в системе отрисованной страницы.
+
+    /Rotate поворачивает страницу по часовой стрелке при показе; size — размер страницы без поворота."""
+    (x1, y1, x2, y2), (w, h) = box, size
+    f = {0: lambda x, y: (x, y), 90: lambda x, y: (h - y, x),
+         180: lambda x, y: (w - x, h - y), 270: lambda x, y: (y, w - x)}[rot % 360]
+    (a, b), (c, d) = f(x1, y1), f(x2, y2)
+    return [min(a, c), min(b, d), max(a, c), max(b, d)]
+
+
 def layer_words(page):
-    """Слова текстового слоя PDF в пикселях 150 DPI; [] если слоя нет."""
+    """Слова текстового слоя PDF в пикселях 150 DPI, отсчёт от левого верхнего угла видимой области
+    без учёта /Rotate; [] если слоя нет или это скан с парой служебных строк поверх картинки."""
     tp, k = page.get_textpage(), DPI / 72
-    h, n = page.get_height(), tp.count_chars()
-    if n < 20:
+    n = tp.count_chars()
+    if n < 20 or n < SCAN_LAYER_CHARS and image_share(page) > .5:
         return []
+    left, _, _, h = page.get_bbox()                 # верх видимой области (CropBox) в пунктах
     words, cur, box, xs = [], "", None, []
     for i in range(n):
         ch = tp.get_text_range(i, 1)
@@ -174,7 +270,7 @@ def layer_words(page):
             continue
         l, b, r, t = tp.get_charbox(i, loose=True)
         # loose-рамка pdfium — от ascent до descent шрифта; в эталоне рамка строки выше на ~17% высоты
-        c = (l * k, (h - t - .17 * (t - b)) * k, r * k, (h - b) * k)
+        c = ((l - left) * k, (h - t - .17 * (t - b)) * k, (r - left) * k, (h - b) * k)
         if box and (abs(c[1] - box[1]) > (box[3] - box[1]) * .6 or c[0] < box[0] or c[0] - box[2] > (box[3] - box[1])):
             words.append((cur, box, xs + [box[2]]))
             cur, box, xs = "", None, []
@@ -243,16 +339,37 @@ def entities(words, width, height):
     return out
 
 
+def to_rgb(im):
+    """Любой режим PIL -> RGB 8 бит: 16-битные и float растягиваются по яркости, прозрачность — на белый фон."""
+    import numpy as np
+    from PIL import Image
+    if im.mode in ("I", "I;16", "I;16B", "I;16L", "I;16N", "F"):
+        a = np.asarray(im, dtype=np.float64)
+        lo, hi = np.percentile(a, (.5, 99.5))
+        im = Image.fromarray(np.clip((a - lo) * 255 / max(hi - lo, 1e-6), 0, 255).astype(np.uint8))
+    if im.mode == "P" and "transparency" in im.info:
+        im = im.convert("RGBA")
+    if im.mode in ("RGBA", "LA", "PA", "RGBa", "La"):
+        bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
+        im = Image.alpha_composite(bg, im.convert("RGBA"))
+    return im.convert("RGB")
+
+
 def process(path):
     """Список страниц, каждая — список (рамка, тип, уверенность)."""
     from PIL import Image
     if Path(path).suffix.lower() != ".pdf":
         with Image.open(path) as im:                # без поворота по EXIF: координаты исходного файла
-            return [ocr_page(im)]
+            return [ocr_page(to_rgb(im))]
     import pypdfium2 as pdfium
     pdf, pages = pdfium.PdfDocument(path), []
     for p in pdf:
-        w, h = p.get_width() * DPI / 72, p.get_height() * DPI / 72
         words = layer_words(p)
-        pages.append(entities(words, w, h) if words else ocr_page(p.render(scale=DPI / 72).to_pil()))
+        if not words:
+            pages.append(ocr_page(p.render(scale=DPI / 72).to_pil()))
+            continue
+        rot, (l, b, r, t) = p.get_rotation(), p.get_bbox()
+        size = ((r - l) * DPI / 72, (t - b) * DPI / 72)  # без поворота; get_size() уже повёрнут
+        pages.append([([round(v, 1) for v in to_page(box, rot, size)], typ, c)
+                      for box, typ, c in entities(words, *size)])
     return pages
