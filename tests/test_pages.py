@@ -71,7 +71,8 @@ class Pages(unittest.TestCase):
         from PIL import Image
         page = process(self.dir / "scan_exif.jpg")[0]
         self.assertEqual(self.types(page), self.scan_types)
-        w, h = Image.open(self.dir / "scan_exif.jpg").size   # координаты по пикселям файла, без поворота по EXIF
+        with Image.open(self.dir / "scan_exif.jpg") as im:
+            w, h = im.size  # координаты по пикселям файла, без поворота по EXIF
         self.assertTrue(all(0 <= b[0] < b[2] <= w and 0 <= b[1] < b[3] <= h for b, _, _ in page))
 
     def test_scanned_pdfs(self):
