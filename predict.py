@@ -8,8 +8,13 @@ import os
 import sys
 import traceback
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 
 from pdn.classes import CATEGORY
+
+# по одному потоку OpenMP/BLAS на процесс: иначе с ростом числа воркеров обработка замедляется в десятки раз
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
 
 IMAGE_EXT = (".pdf", ".png", ".jpg", ".jpeg")
 
@@ -51,6 +56,15 @@ def _safe_image(path):
             return [[]]
 
 
+def _run(pool, fn, items, **kw):
+    """В пуле; если воркера убили по памяти — по одному в основном процессе, иначе файлы ответа останутся пустыми."""
+    try:
+        return list(pool.map(fn, items, **kw))
+    except BrokenProcessPool:
+        traceback.print_exc(file=sys.stderr)
+        return [fn(x) for x in items]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", required=True)
@@ -69,13 +83,11 @@ def main():
     files = [os.path.join(img_dir, n) for n in sorted(os.listdir(img_dir)) if n.lower().endswith(IMAGE_EXT)] if img_dir else []
 
     with ProcessPoolExecutor(a.workers) as pool:
-        texts = pool.map(_safe_text, docs, chunksize=8)
-        pages = pool.map(_safe_image, files)
-        with open(os.path.join(a.output, "text_pred.jsonl"), "w", encoding="utf-8") as out:
-            for i, ents in texts:
+        with open(os.path.join(a.output, "text_pred.jsonl"), "w", encoding="utf-8") as out:   # текст записан до картинок
+            for i, ents in _run(pool, _safe_text, docs, chunksize=8):
                 out.write(json.dumps({"id": i, "entities": ents}, ensure_ascii=False) + "\n")
         with open(os.path.join(a.output, "img_pred.jsonl"), "w", encoding="utf-8") as out:
-            for path, doc in zip(files, pages):
+            for path, doc in zip(files, _run(pool, _safe_image, files)):
                 doc_id = os.path.splitext(os.path.basename(path))[0]
                 for n, ents in enumerate(doc):
                     out.write(json.dumps({"id": doc_id, "page": n, "entities": ents}, ensure_ascii=False) + "\n")
