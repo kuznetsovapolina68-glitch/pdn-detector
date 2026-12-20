@@ -5,12 +5,24 @@
 
 ## Запуск в Docker
 
+Образ собирается без параметров; зависимости и веса моделей внутри, интернет при запуске не нужен.
+
 ```bash
 docker build -t pdn .
 ```
+Команда организаторов на эталонной машине. На CPU — та же команда без `--gpus`:
+
+```bash
+docker run --rm --gpus all --network none -v <каталог с данными>:/data/input:ro -v <пустой каталог для ответа>:/data/output pdn python predict.py --input /data/input --output /data/output
+```
+GPU не используется: в образе onnxruntime без CUDA, видеопамять 0 из 24 ГБ, поэтому `--gpus all` ничего не меняет (запуск с GPU не проверяли).
+Образ 791 МБ. На машине с 2 vCPU и 2 ГиБ пример набора обрабатывается за 6 с, пик памяти 0,8 ГБ.
+На примере набора:
+
 ```bash
 docker run --rm --network none -v "$PWD/data/example/input":/data/input:ro -v "$PWD/out":/data/output pdn
 ```
+По умолчанию не больше четырёх воркеров. На машине, где заметно больше четырёх ядер и есть запас памяти (около 0,7 ГБ на воркер), можно указать `--workers 8`.
 
 ## Запуск без Docker (Python 3.12+)
 
@@ -35,6 +47,16 @@ python scripts/robustness.py
 ```bash
 python -m unittest discover -s tests -t .
 ```
+Скорость и ресурсы: задержка p95 на текст и на страницу, время всего прогона, память, GPU.
+
+```bash
+python scripts/benchmark.py
+```
+Тот же замер внутри контейнера:
+
+```bash
+docker run --rm --network none -v "$PWD/scripts":/app/scripts:ro -v "$PWD/data/example/input":/data/example/input:ro pdn python scripts/benchmark.py --input /data/example/input
+```
 
 ## Устройство
 
@@ -49,3 +71,4 @@ python -m unittest discover -s tests -t .
 | `pdn/pages.py` | PDF и изображения: текстовый слой или OCR, рамки по строкам |
 | `pdn/metric.py` | метрика организаторов, повторённая по описанию |
 | `models/` | веса русской модели OCR; остальные веса ставятся с пакетами |
+| `scripts/benchmark.py` | скорость и ресурсы: p95, время прогона, память, GPU |
