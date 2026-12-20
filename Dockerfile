@@ -2,6 +2,8 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+# не нужны при запуске, в pdn/ocr.py под них заглушки: shapely (внутри GEOS под LGPL), certifi и tqdm (MPL-2.0), см. docs/licenses.md
+RUN pip uninstall -y shapely certifi tqdm
 COPY models ./models
 COPY pdn ./pdn
 COPY predict.py .

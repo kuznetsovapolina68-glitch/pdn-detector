@@ -4,5 +4,7 @@ data
 docs
 tests
 scripts
+out_public
+презентация
 **/__pycache__
 .git
